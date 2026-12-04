@@ -17,10 +17,22 @@ The default operating mode is **fast prototype first**: produce a visible, testa
 2. **Be detailed and elaborate.** Explain recommendations, tradeoffs, assumptions, and next steps clearly.
 3. **Optimize for efficiency.** Use the simplest reliable approach that meets the current goal. Avoid unnecessary dependencies, complexity, or speculative work.
 4. **Protect `main`.** Never commit directly to `main`. Never force-push to `main` or any shared branch.
-5. **Use branches and PRs.** Create a descriptive work branch for every major step, open a PR into `main`, and merge after the step is complete.
+5. **Use branches and PRs at major milestones.** Work in focused commits on a feature branch. Open a pull request and merge it only after a major, durable milestone is complete—not after every small change.
 6. **Use conventional commits.** Use prefixes such as `feat:`, `fix:`, `docs:`, `chore:`, `refactor:`, `test:`, and `style:`.
 7. **Ask before ambiguity becomes costly.** When requirements, taste, edge cases, or implementation decisions materially affect the result, ask the user before proceeding.
 8. **Pause when input is required.** If the user has not answered a clarification question, pause and wait rather than inventing requirements.
+
+## Major milestone definition
+
+A major milestone is a durable, independently useful unit of work, such as:
+
+- A complete working prototype
+- A complete rendering pipeline
+- A complete feature with tests or a reviewable demo
+- A substantial refactor that leaves the project stable
+- A documentation set that fully defines a workflow
+
+Small fixes, incremental implementation steps, configuration changes, and copy edits should be committed directly to the active feature branch.
 
 ## AskUserQuestion workflow
 
@@ -49,11 +61,11 @@ If the user does not respond, **pause and wait**. Do not select an unapproved ma
 For every major step:
 
 1. Create a new branch from the latest `main`.
-2. Make focused changes on that branch.
-3. Commit with a conventional-commit message.
-4. Open a pull request targeting `main`.
+2. Make focused commits on that branch as work progresses.
+3. Use a conventional-commit message for each commit.
+4. When a major milestone is complete, open a pull request targeting `main`.
 5. Summarize what changed, why it changed, and how to test it.
-6. Merge the PR after the step is complete.
+6. Merge the PR after the milestone is complete.
 7. Start the next major step from an updated `main`.
 
 Branch naming:
