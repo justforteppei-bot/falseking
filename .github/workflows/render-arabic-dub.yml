@@ -1,0 +1,211 @@
+name: Render Arabic Dub
+
+on:
+  workflow_dispatch:
+    inputs:
+      video_path:
+        description: "Path to the source video in the repository"
+        required: false
+        default: "redpandacompress_YTSave.to_YouTube_Media_vrl2ySPKT7Y_Bangkok-In-Motion-Cinematic-Travel-Film-Sony-FX30_001_2160p.mp4"
+      subtitle_path:
+        description: "Path to the Arabic SRT file"
+        required: false
+        default: "media/bangkok-arabic-dub.srt"
+      voice:
+        description: "edge-tts Arabic voice"
+        required: false
+        default: "ar-SA-HamedNeural"
+      original_audio_volume:
+        description: "Volume for original audio (for example 0.18)"
+        required: false
+        default: "0.18"
+
+jobs:
+  render:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install FFmpeg
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg
+
+      - name: Install Arabic text-to-speech tool
+        run: |
+          python -m pip install --upgrade pip
+          pip install edge-tts
+
+      - name: Generate Arabic narration audio
+        env:
+          VIDEO_PATH: ${{ github.event.inputs.video_path }}
+          SUBTITLE_PATH: ${{ github.event.inputs.subtitle_path }}
+          VOICE: ${{ github.event.inputs.voice }}
+        run: |
+          set -euo pipefail
+          mkdir -p build output
+
+          python - <<'PY'
+          import asyncio
+          import os
+          import re
+          import subprocess
+
+          from edge_tts import Communicate
+
+          srt_path = os.environ["SUBTITLE_PATH"]
+          voice = os.environ["VOICE"]
+
+          def parse_time(value):
+              hours, minutes, seconds = value.split(":")
+              seconds, milliseconds = seconds.split(",")
+              return (
+                  int(hours) * 3600
+                  + int(minutes) * 60
+                  + int(seconds)
+                  + int(milliseconds) / 1000
+              )
+
+          cue_pattern = re.compile(
+              r"(\d+)\s*\n"
+              r"(\d{2}:\d{2}:\d{2},\d{3})\s*-->\s*(\d{2}:\d{2}:\d{2},\d{3})\s*\n"
+              r"([\s\S]*?)(?=\n\s*\n|\Z)"
+          )
+
+          with open(srt_path, "r", encoding="utf-8") as file:
+              content = file.read()
+
+          cues = []
+          for match in cue_pattern.finditer(content):
+              index, start, end, text = match.groups()
+              text = " ".join(text.split())
+              if not text:
+                  continue
+              cues.append(
+                  {
+                      "index": int(index),
+                      "start": parse_time(start),
+                      "end": parse_time(end),
+                      "text": text,
+                  }
+              )
+
+          if not cues:
+              raise SystemExit("No narration cues found in SRT file")
+
+          async def generate_audio(cue):
+              filename = f"build/line_{cue['index']:03d}.mp3"
+              communicate = Communicate(cue["text"], voice)
+              await communicate.save(filename)
+              return filename
+
+          async def generate_all():
+              return await asyncio.gather(*(generate_audio(cue) for cue in cues))
+
+          audio_files = asyncio.run(generate_all())
+
+          for cue, audio_file in zip(cues, audio_files):
+              probe = subprocess.run(
+                  [
+                      "ffprobe",
+                      "-v",
+                      "error",
+                      "-show_entries",
+                      "format=duration",
+                      "-of",
+                      "default=noprint_wrappers=1:nokey=1",
+                      audio_file,
+                  ],
+                  check=True,
+                  capture_output=True,
+                  text=True,
+              )
+              duration = float(probe.stdout.strip())
+              available = cue["end"] - cue["start"]
+              speed = "1.0"
+              if duration > available and available > 0:
+                  speed = str(min(1.35, max(1.0, duration / available)))
+
+              adjusted = f"build/adjusted_{cue['index']:03d}.wav"
+              subprocess.run(
+                  [
+                      "ffmpeg",
+                      "-y",
+                      "-i",
+                      audio_file,
+                      "-filter:a",
+                      f"atempo={speed}",
+                      "-ar",
+                      "48000",
+                      "-ac",
+                      "2",
+                      adjusted,
+                  ],
+                  check=True,
+              )
+
+              cue["audio"] = adjusted
+              cue["duration"] = duration
+
+          with open("build/delayed_audio.txt", "w", encoding="utf-8") as manifest:
+              for cue in cues:
+                  manifest.write(
+                      f"file '{os.path.abspath(cue['audio'])}'\n"
+                      f"outpoint {cue['start']:.3f}\n"
+                  )
+
+          with open("build/cues.json", "w", encoding="utf-8") as file:
+              import json
+              json.dump(cues, file, ensure_ascii=False, indent=2)
+          PY
+
+      - name: Build narration track
+        run: |
+          set -euo pipefail
+          ffmpeg -y \
+            -f concat -safe 0 -i build/delayed_audio.txt \
+            -filter_complex "[0:a]apad=whole_dur=60,atrim=0:60[a]" \
+            -map "[a]" -c:a pcm_s16le build/narration.wav
+
+      - name: Mix Arabic narration with original audio
+        env:
+          VIDEO_PATH: ${{ github.event.inputs.video_path }}
+          ORIGINAL_AUDIO_VOLUME: ${{ github.event.inputs.original_audio_volume }}
+        run: |
+          set -euo pipefail
+          ffmpeg -y \
+            -i "$VIDEO_PATH" \
+            -i build/narration.wav \
+            -filter_complex "[0:a]volume=${ORIGINAL_AUDIO_VOLUME}[bg];[1:a]volume=1.0[narration];[bg][narration]amix=inputs=2:duration=first:dropout_transition=2[mixed]" \
+            -map 0:v -map "[mixed]" \
+            -c:v copy \
+            -c:a aac -b:a 192k \
+            build/mixed.mp4
+
+      - name: Burn Arabic subtitles and export final video
+        env:
+          SUBTITLE_PATH: ${{ github.event.inputs.subtitle_path }}
+        run: |
+          set -euo pipefail
+          ffmpeg -y \
+            -i build/mixed.mp4 \
+            -vf "subtitles='$SUBTITLE_PATH':force_style='FontName=Noto Sans Arabic,FontSize=22,PrimaryColour=&H00FFFFFF,OutlineColour=&H80000000,BorderStyle=1,Outline=2,Shadow=0,Alignment=2,MarginV=40'" \
+            -c:v libx264 -preset veryfast -crf 20 \
+            -c:a copy \
+            -movflags +faststart \
+            output/bangkok-arabic-dub.mp4
+
+      - name: Upload rendered video
+        uses: actions/upload-artifact@v4
+        with:
+          name: bangkok-arabic-dub
+          path: output/bangkok-arabic-dub.mp4
+          retention-days: 30
